@@ -16,17 +16,40 @@
 | 触控回传 | **不支持**。Android 的屏幕采集接口没有反控通道，只能看不能点 |
 | 系统声音 | **默认不传**。Android 10+ 只允许采集「允许被采集」的 App 音频，多数 App 关着 |
 
-## 关于 ICCOA CarLink
+## CarLink 桥接模式（两个 App 分工）
 
-这套东西**不是** CarLink 车机端，也不会伪装成 CarLink 设备。
+目标是：小米 CarWith / OPPO Car+ / vivo Jovi InCar 这些手机连上来，把画面**转换后转发**给浏览器和接收端 App。
 
-原因很直接：ICCOA CarLink 的协议层是给车企的**闭源 SDK**（小米 CarWith / OPPO Car+ / vivo Jovi InCar 走的都是它）。
-公开的开源实现 [MiAuto](https://github.com/PiggyBackBayonet/MiAuto) 也印证了这点 —— 它仓库里只有一个纯签名的 stub jar，
-真 SDK 的 dex 不进 git，缺了它编出来的 APK「能装但没有任何 CarWith 能力」。
+碰 CarLink 只有两条路，都很硬：
 
-所以这里做的是**不依赖任何闭源 SDK 的那条路**：屏幕采集 → 编码 → 浏览器 / 接收端 App。
-如果你拿到了 ICCOA 的 SDK，它给的是一个输出 `Surface`，把这个 Surface 换掉
-`StreamEngine` 里 `MediaProjection` 那一层，整条编码 + 推流管线可以直接复用。
+1. **ICCOA 官方 SDK** —— 只发给车企 / 联盟成员。拿到后它给一个输出 `Surface`，
+   把它替换掉 `StreamEngine` 里 `MediaProjection` 那一层，编码 + 推流 + 网页整条管线直接复用。
+2. **复用 MiAuto 发行包里注入的 SDK dex** —— 技术上可行，但那是别人的闭源二进制，涉及授权，本项目不这么做。
+
+不碰 SDK 也能达到同样效果，用两个 App 分工：
+
+```
+小米 / OPPO / vivo 手机
+        │  CarLink（Wi-Fi P2P）
+        ▼
+MiAuto（车机端，AGPL 开源，发行包自带 SDK dex）
+        │  完成握手、解码、渲染到屏幕
+        ▼
+本 App：只抓 MiAuto 那个窗口 → H.264 → 浏览器 / 接收端 App
+```
+
+**关键开关：采集范围 → 只抓单个应用。**
+Android 14 起系统弹窗里可以选一个 App，只把那一个窗口投出去，
+车机桌面、通知栏、MiAuto 的配对码都不会漏出去。低于 Android 14 只能整屏采集。
+
+部署顺序：
+
+1. 车机上装 MiAuto（[GitHub](https://github.com/PiggyBackBayonet/MiAuto)），手机用系统自带车联去配对
+2. 车机上再装本 App，采集范围选「只抓单个应用」，系统弹窗里选 MiAuto
+3. 浏览器打开 `http://车机IP:9888`，或接收端 App 填这个 IP
+
+> 注意：CarLink 走 Wi-Fi P2P，模拟器没有真实无线网卡，联调基本跑不通，
+> 需要一台有 Wi-Fi 的真车机或 Android 平板。
 
 ## 协议
 

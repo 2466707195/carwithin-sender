@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
@@ -74,6 +75,7 @@ class MainActivity : ComponentActivity() {
     private var resolution by mutableStateOf(0)
     private var fps by mutableStateOf(30)
     private var portText by mutableStateOf("9888")
+    private var singleApp by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -81,6 +83,7 @@ class MainActivity : ComponentActivity() {
         resolution = prefs.getInt("resolution", 0)
         fps = prefs.getInt("fps", 30)
         portText = prefs.getString("port", "9888") ?: "9888"
+        singleApp = prefs.getBoolean("singleApp", false)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
@@ -95,6 +98,11 @@ class MainActivity : ComponentActivity() {
                     resolution = resolution,
                     fps = fps,
                     portText = portText,
+                    singleApp = singleApp,
+                    onSingleApp = {
+                        singleApp = it
+                        prefs.edit().putBoolean("singleApp", it).apply()
+                    },
                     onResolution = {
                         resolution = it
                         prefs.edit().putInt("resolution", it).apply()
@@ -119,7 +127,13 @@ class MainActivity : ComponentActivity() {
 
     private fun requestCapture() {
         val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        captureLauncher.launch(manager.createScreenCaptureIntent())
+        val intent = if (singleApp && Build.VERSION.SDK_INT >= 34) {
+            // Android 14 起可以在系统弹窗里选「单个应用」，只抓 CarLink 那一块画面。
+            manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForUserChoice())
+        } else {
+            manager.createScreenCaptureIntent()
+        }
+        captureLauncher.launch(intent)
     }
 
     private val notificationLauncher = registerForActivityResult(
@@ -173,6 +187,8 @@ private fun SenderScreen(
     resolution: Int,
     fps: Int,
     portText: String,
+    singleApp: Boolean,
+    onSingleApp: (Boolean) -> Unit,
     onResolution: (Int) -> Unit,
     onFps: (Int) -> Unit,
     onPort: (String) -> Unit,
@@ -303,6 +319,31 @@ private fun SenderScreen(
                             cursorBrush = SolidColor(Palette.Brand),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                Card {
+                    Text("采集范围", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Palette.Ink)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "做 CarLink 桥接时，选「只抓单个应用」——系统会让你挑一个 App，只把那个窗口投出去，" +
+                            "车机桌面、通知栏和配对码都不会漏出去。需要 Android 14 及以上。",
+                        fontSize = 12.sp,
+                        color = Palette.Muted,
+                        lineHeight = 17.sp
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Chip("整个屏幕", !singleApp) { onSingleApp(false) }
+                        Chip("只抓单个应用", singleApp) { onSingleApp(true) }
+                    }
+                    if (singleApp && Build.VERSION.SDK_INT < 34) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "当前系统低于 Android 14，只能用整屏采集，这个选项会被忽略。",
+                            fontSize = 12.sp,
+                            color = Palette.Warning
                         )
                     }
                 }
