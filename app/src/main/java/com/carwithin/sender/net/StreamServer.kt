@@ -53,6 +53,16 @@ class StreamServer(
     @Volatile
     private var running = false
 
+    /**
+     * 最近一个 GOP（从关键帧到当前）。新观众连上来时直接重放，
+     * 否则屏幕静止时他一个帧都收不到 —— MediaProjection 只在内容变化时出帧。
+     */
+    private class Sample(val data: ByteArray, val keyframe: Boolean)
+    private val gop = ArrayDeque<Sample>()
+    private val gopLock = Any()
+    private var gopBytes = 0
+    private val maxGopBytes = 4 * 1024 * 1024
+
     val viewerCount: Int
         get() = clients.count { it.ready }
 
@@ -103,6 +113,18 @@ class StreamServer(
         val current = format ?: return
         val mux = muxer ?: return
         if (clients.isEmpty()) return
+
+        synchronized(gopLock) {
+            if (keyframe) {
+                gop.clear()
+                gopBytes = 0
+            }
+            gop.addLast(Sample(sample, keyframe))
+            gopBytes += sample.size
+            while (gopBytes > maxGopBytes && gop.size > 1) {
+                gopBytes -= gop.removeFirst().data.size
+            }
+        }
 
         val timestampUs = System.nanoTime() / 1000
         val webPacket = ByteArray(9 + sample.size)
@@ -278,6 +300,46 @@ class StreamServer(
         onKeyframeRequest?.invoke()
     }
 
+    /**
+     * 把缓存的 GOP 重放给刚连上的观众。
+     *
+     * MSE 客户端要用**新的 muxer**（序号和时间轴从 0 起，它自己的 SourceBuffer 是干净的）；
+     * webcodecs 客户端只要按顺序补上样本和时间戳。
+     */
+    private fun replayGop(client: Client) {
+        val current = format ?: return
+        val snapshot = synchronized(gopLock) { gop.toList() }
+        if (snapshot.isEmpty()) return
+
+        if (client.decoder == "mse") {
+            val mux = FragmentedMp4(current.width, current.height, current.avcC, current.fps)
+            val initPacket = ByteArray(1 + mux.initSegment.size)
+            initPacket[0] = 2
+            System.arraycopy(mux.initSegment, 0, initPacket, 1, mux.initSegment.size)
+            client.sendBinary(initPacket, droppable = false)
+            for (item in snapshot) {
+                val fragment = mux.nextFragment(item.data, item.keyframe)
+                val packet = ByteArray(1 + fragment.size)
+                packet[0] = if (item.keyframe) 1 else 0
+                System.arraycopy(fragment, 0, packet, 1, fragment.size)
+                client.sendBinary(packet, droppable = false)
+            }
+            client.wantsInit = false
+        } else {
+            var timestampUs = System.nanoTime() / 1000 - snapshot.size * 33_000L
+            for (item in snapshot) {
+                val packet = ByteArray(9 + item.data.size)
+                packet[0] = if (item.keyframe) 1 else 0
+                for (i in 0 until 8) {
+                    packet[1 + i] = ((timestampUs ushr (56 - 8 * i)) and 0xFF).toByte()
+                }
+                System.arraycopy(item.data, 0, packet, 9, item.data.size)
+                client.sendBinary(packet, droppable = false)
+                timestampUs += 33_000L
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- 客户端
 
     private inner class Client(
@@ -377,7 +439,10 @@ class StreamServer(
                     ready = true
                     wantsInit = true
                     sendText(JSONObject().put("type", "status").put("text", "已连接，正在发送画面").toString())
-                    if (format != null) sendFormat(this)
+                    if (format != null) {
+                        sendFormat(this)
+                        replayGop(this)
+                    }
                     onKeyframeRequest?.invoke()
                 }
 

@@ -52,6 +52,8 @@ object StreamEngine {
     private var virtualDisplay: VirtualDisplay? = null
     private var projectionCallback: MediaProjection.Callback? = null
     private var ticker: Thread? = null
+    @Volatile
+    private var statsAlive = false
 
     private var frames = 0L
     private var bytes = 0L
@@ -156,18 +158,31 @@ object StreamEngine {
             )
         }
 
+        statsAlive = true
         ticker = Thread({
-            while (true) {
-                Thread.sleep(1000)
-                val active = server ?: break
-                val now = System.currentTimeMillis()
-                val elapsed = ((now - lastTick).coerceAtLeast(1)) / 1000.0
-                val fps = ((frames - lastFrames) / elapsed).toInt()
-                val kbps = (((bytes - lastBytes) * 8 / 1000) / elapsed).toInt()
-                lastFrames = frames
-                lastBytes = bytes
-                lastTick = now
-                _state.update { it.copy(fps = fps, kbps = kbps, viewers = active.viewerCount) }
+            // 注意：这里绝不能让异常逃出去。统计线程是裸 Thread，
+            // 抛到顶就是整个进程崩（之前 interrupt 打断 sleep 就这么崩过一次）。
+            while (statsAlive) {
+                try {
+                    Thread.sleep(1000)
+                } catch (_: InterruptedException) {
+                    break
+                } catch (_: Throwable) {
+                    break
+                }
+                try {
+                    val active = server ?: break
+                    val now = System.currentTimeMillis()
+                    val elapsed = ((now - lastTick).coerceAtLeast(1)) / 1000.0
+                    val fps = ((frames - lastFrames) / elapsed).toInt()
+                    val kbps = (((bytes - lastBytes) * 8 / 1000) / elapsed).toInt()
+                    lastFrames = frames
+                    lastBytes = bytes
+                    lastTick = now
+                    _state.update { it.copy(fps = fps, kbps = kbps, viewers = active.viewerCount) }
+                } catch (_: Throwable) {
+                    break
+                }
             }
         }, "cw-stats").also { it.isDaemon = true; it.start() }
 
@@ -179,6 +194,7 @@ object StreamEngine {
     }
 
     fun stop() {
+        statsAlive = false
         ticker?.interrupt()
         ticker = null
 
